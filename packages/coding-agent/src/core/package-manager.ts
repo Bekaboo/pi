@@ -1343,7 +1343,11 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		try {
-			const targetVersion = await this.getLatestNpmVersion(source.version ? source.spec : source.name, source.range);
+			const targetVersion = await this.getLatestNpmVersion(
+				source.version ? source.spec : source.name,
+				source.range,
+				this.getNpmRootForScope(scope),
+			);
 			return { shouldUpdate: gt(targetVersion, installedVersion), installedVersion, targetVersion };
 		} catch {
 			// Preserve existing update behavior when version lookup fails.
@@ -1425,11 +1429,7 @@ export class DefaultPackageManager implements PackageManager {
 				}
 
 				if (parsed.type === "npm") {
-					const installedPath = this.getNpmInstallPath(parsed, entry.scope);
-					if (!existsSync(installedPath)) {
-						return undefined;
-					}
-					const hasUpdate = await this.npmHasAvailableUpdate(parsed, installedPath);
+					const hasUpdate = await this.npmHasAvailableUpdate(parsed, entry.scope);
 					if (!hasUpdate) {
 						return undefined;
 					}
@@ -1514,7 +1514,7 @@ export class DefaultPackageManager implements PackageManager {
 					!needsInstall &&
 					resolvedScope === "temporary" &&
 					!parsed.pinned &&
-					(await this.npmHasAvailableUpdate(parsed, installedPath))
+					(await this.npmHasAvailableUpdate(parsed, resolvedScope))
 				) {
 					// Temporary (-e) sources have no `pi update` path, so refresh unpinned ones on load like
 					// temporary git sources. Like `pi update`, install `name@latest` for unversioned specs because a bare
@@ -1723,8 +1723,13 @@ export class DefaultPackageManager implements PackageManager {
 		return source.range ? satisfies(installedVersion, source.range) : true;
 	}
 
-	private async npmHasAvailableUpdate(source: NpmSource, installedPath: string): Promise<boolean> {
+	private async npmHasAvailableUpdate(source: NpmSource, scope: SourceScope): Promise<boolean> {
 		if (isOfflineModeEnabled()) {
+			return false;
+		}
+
+		const installedPath = this.getNpmInstallPath(source, scope);
+		if (!existsSync(installedPath)) {
 			return false;
 		}
 
@@ -1734,7 +1739,11 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		try {
-			const targetVersion = await this.getLatestNpmVersion(source.version ? source.spec : source.name, source.range);
+			const targetVersion = await this.getLatestNpmVersion(
+				source.version ? source.spec : source.name,
+				source.range,
+				this.getNpmRootForScope(scope),
+			);
 			return gt(targetVersion, installedVersion);
 		} catch {
 			return false;
@@ -1753,11 +1762,17 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
-	private async getLatestNpmVersion(packageSpec: string, range?: string): Promise<string> {
+	private async getLatestNpmVersion(
+		packageSpec: string,
+		range: string | undefined,
+		installRoot: string,
+	): Promise<string> {
 		const npmCommand = this.getNpmCommand();
+		// Look the version up in the install root: `npm view` resolves its registry from the project
+		// config, and asking a different registry than the install uses reports versions pi never installs.
 		const stdout = await this.runCommandCapture(
 			npmCommand.command,
-			[...npmCommand.args, "view", packageSpec, "version", "--json"],
+			[...npmCommand.args, "view", packageSpec, "version", "--json", ...this.getNpmRootArgs(installRoot)],
 			{ cwd: this.cwd, timeoutMs: NETWORK_TIMEOUT_MS },
 		);
 		const raw = stdout.trim();
@@ -2050,30 +2065,38 @@ export class DefaultPackageManager implements PackageManager {
 		return this.runCommandSync(npmCommand.command, [...npmCommand.args, ...args]);
 	}
 
-	private getNpmInstallArgs(specs: string[], root: string): string[] {
+	/**
+	 * Arguments that name `root` as the project directory, so the package manager reads `<root>/.npmrc`
+	 * (its registry and other project config) instead of the config of whatever directory pi runs in.
+	 */
+	private getNpmRootArgs(root: string): string[] {
 		// npm writes broken nested package-lock.json paths when --prefix goes through a symlink.
 		const installRoot = existsSync(root) ? realpathSync(root) : root;
+		return this.getPackageManagerName() === "bun" ? ["--cwd", installRoot] : ["--prefix", installRoot];
+	}
+
+	private getNpmInstallArgs(specs: string[], root: string): string[] {
+		const rootArgs = this.getNpmRootArgs(root);
 		const packageManagerName = this.getPackageManagerName();
 		// Extension packages run inside pi and resolve pi APIs through loader aliases/virtual modules.
 		// Disable peer dependency resolution for managed installs (npm's --legacy-peer-deps, and
 		// equivalent bun/pnpm settings) so package managers do not install or solve host-provided
 		// @earendil-works/pi-* peers. Stale auto-installed pi peers can otherwise block updates.
 		if (packageManagerName === "bun") {
-			return ["install", ...specs, "--cwd", installRoot, "--omit=peer"];
+			return ["install", ...specs, ...rootArgs, "--omit=peer"];
 		}
 		if (packageManagerName === "pnpm") {
 			return [
 				"install",
 				...specs,
-				"--prefix",
-				installRoot,
+				...rootArgs,
 				"--config.auto-install-peers=false",
 				"--config.strict-peer-dependencies=false",
 				"--config.strict-dep-builds=false",
 			];
 		}
 		// npm audit fix would run without --legacy-peer-deps and install pi peers, so skip audit advice.
-		return ["install", ...specs, "--prefix", installRoot, "--legacy-peer-deps", "--no-audit", "--no-fund"];
+		return ["install", ...specs, ...rootArgs, "--legacy-peer-deps", "--no-audit", "--no-fund"];
 	}
 
 	private async installNpm(source: NpmSource, scope: SourceScope, temporary: boolean): Promise<void> {
@@ -2315,6 +2338,10 @@ export class DefaultPackageManager implements PackageManager {
 		if (!existsSync(ignorePath)) {
 			writeFileSync(ignorePath, "*\n!.gitignore\n", "utf-8");
 		}
+	}
+
+	private getNpmRootForScope(scope: SourceScope): string {
+		return this.getNpmInstallRoot(scope, scope === "temporary");
 	}
 
 	private getNpmInstallRoot(scope: SourceScope, temporary: boolean): string {

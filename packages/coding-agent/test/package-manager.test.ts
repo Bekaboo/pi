@@ -2727,7 +2727,7 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 
 			expect(runCommandCaptureSpy).toHaveBeenCalledWith(
 				"npm",
-				["view", "example@^1.0.0", "version", "--json"],
+				["view", "example@^1.0.0", "version", "--json", "--prefix", realpathSync(join(tempDir, ".pi", "npm"))],
 				expect.objectContaining({ cwd: tempDir, timeoutMs: expect.any(Number) }),
 			);
 			expect(runCommandSpy).toHaveBeenCalledWith(
@@ -2766,7 +2766,7 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 
 			expect(runCommandCaptureSpy).toHaveBeenCalledWith(
 				"npm",
-				["view", "example@^1.0.0", "version", "--json"],
+				["view", "example@^1.0.0", "version", "--json", "--prefix", realpathSync(join(tempDir, ".pi", "npm"))],
 				expect.objectContaining({ cwd: tempDir, timeoutMs: expect.any(Number) }),
 			);
 			expect(runCommandSpy).not.toHaveBeenCalled();
@@ -2785,7 +2785,7 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 
 			expect(runCommandCaptureSpy).toHaveBeenCalledWith(
 				"npm",
-				["view", "example", "version", "--json"],
+				["view", "example", "version", "--json", "--prefix", realpathSync(join(tempDir, ".pi", "npm"))],
 				expect.objectContaining({ cwd: tempDir, timeoutMs: expect.any(Number) }),
 			);
 			expect(runCommandSpy).not.toHaveBeenCalled();
@@ -3222,6 +3222,23 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 			]);
 		});
 
+		it("should read the registry of the scope's install root when checking for updates", async () => {
+			const installedPath = join(agentDir, "npm", "node_modules", "example");
+			mkdirSync(installedPath, { recursive: true });
+			writeFileSync(join(installedPath, "package.json"), JSON.stringify({ name: "example", version: "1.0.0" }));
+			settingsManager.setPackages(["npm:example"]);
+
+			const runCommandCaptureSpy = vi.spyOn(packageManager as any, "runCommandCapture").mockResolvedValue('"1.0.0"');
+
+			await packageManager.checkForAvailableUpdates();
+
+			expect(runCommandCaptureSpy).toHaveBeenCalledWith(
+				"npm",
+				["view", "example", "version", "--json", "--prefix", realpathSync(join(agentDir, "npm"))],
+				expect.objectContaining({ cwd: tempDir }),
+			);
+		});
+
 		it("should not report npm updates when the installed version is newer than the registry version", async () => {
 			const installedPath = join(tempDir, ".pi", "npm", "node_modules", "example");
 			mkdirSync(installedPath, { recursive: true });
@@ -3282,12 +3299,12 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 		it("should use npm view to fetch latest version", async () => {
 			const runCommandCaptureSpy = vi.spyOn(packageManager as any, "runCommandCapture").mockResolvedValue('"1.2.3"');
 
-			const latest = await (packageManager as any).getLatestNpmVersion("example");
+			const latest = await (packageManager as any).getLatestNpmVersion("example", undefined, join(agentDir, "npm"));
 			expect(latest).toBe("1.2.3");
 			expect(runCommandCaptureSpy).toHaveBeenCalledTimes(1);
 			expect(runCommandCaptureSpy).toHaveBeenCalledWith(
 				"npm",
-				["view", "example", "version", "--json"],
+				["view", "example", "version", "--json", "--prefix", join(agentDir, "npm")],
 				expect.objectContaining({ cwd: tempDir, timeoutMs: expect.any(Number) }),
 			);
 		});
@@ -3304,11 +3321,26 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 
 			const runCommandCaptureSpy = vi.spyOn(packageManager as any, "runCommandCapture").mockResolvedValue('"1.2.3"');
 
-			const latest = await (packageManager as any).getLatestNpmVersion("@scope/pkg");
+			const latest = await (packageManager as any).getLatestNpmVersion(
+				"@scope/pkg",
+				undefined,
+				join(agentDir, "npm"),
+			);
 			expect(latest).toBe("1.2.3");
 			expect(runCommandCaptureSpy).toHaveBeenCalledWith(
 				"mise",
-				["exec", "node@20", "--", "npm", "view", "@scope/pkg", "version", "--json"],
+				[
+					"exec",
+					"node@20",
+					"--",
+					"npm",
+					"view",
+					"@scope/pkg",
+					"version",
+					"--json",
+					"--prefix",
+					join(agentDir, "npm"),
+				],
 				expect.objectContaining({ cwd: tempDir }),
 			);
 		});
